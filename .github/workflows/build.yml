@@ -1,0 +1,87 @@
+name: Build iOS IPA from zip
+
+# Положите архив с проектом (например MyHome-iOS.zip) в корень репозитория и сделайте push.
+# Если в корне несколько .zip, берётся самый новый.
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "*.zip"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack archive
+        id: unpack
+        shell: bash
+        run: |
+          ZIP=$(ls -t ./*.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "::error::В корне репозитория нет .zip архива с проектом"
+            exit 1
+          fi
+          echo "Архив: $ZIP"
+          rm -rf _src
+          mkdir _src
+          unzip -q "$ZIP" -d _src
+          PROJ=$(find _src -name project.yml -not -path '*/__MACOSX/*' | head -n 1)
+          if [ -z "$PROJ" ]; then
+            echo "::error::В архиве не найден project.yml"
+            exit 1
+          fi
+          DIR=$(dirname "$PROJ")
+          echo "Проект: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ${{ steps.unpack.outputs.dir }}
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: ${{ steps.unpack.outputs.dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MyHome.xcodeproj \
+            -scheme MyHome \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/build.log" | tail -n 60
+
+      - name: Package IPA
+        working-directory: ${{ steps.unpack.outputs.dir }}
+        run: |
+          rm -rf Payload
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/MyHome.app Payload/
+          zip -qry "$GITHUB_WORKSPACE/MyHome.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/MyHome.ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyHome-ipa
+          path: MyHome.ipa
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
